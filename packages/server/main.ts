@@ -19,7 +19,7 @@ if (!RUN_FILE) {
   console.error("TRIAGE_SLACK_CURRENT is not set — put the Slack collector's current run in packages/server/.env");
   process.exit(1);
 }
-const PORT = Number(process.env.PORT ?? 3000);
+const PORT = Number(process.env.PORT ?? 4330);
 
 /** Read once, since a different run means a restart anyway. */
 async function load(): Promise<SlackRun> {
