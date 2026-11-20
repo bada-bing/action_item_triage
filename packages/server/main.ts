@@ -1,6 +1,8 @@
 // Serves a collector's run to the page. The collector writes a file and the
 // server reads it; nothing calls a collector and nothing waits for one.
 
+import { watch } from "node:fs";
+import { basename, dirname } from "node:path";
 import { z } from "zod";
 import { SlackRun } from "@ait/contract/slack";
 import { Action } from "@ait/contract/source-item";
@@ -21,20 +23,14 @@ if (!RUN_FILE) {
 }
 const PORT = Number(process.env.PORT ?? 4330);
 
-/** Read once, since a different run means a restart anyway. */
+/** Read at start, and again whenever the collector replaces the run. */
 async function load(): Promise<SlackRun> {
   const file = Bun.file(RUN_FILE);
-  if (!(await file.exists())) {
-    console.error(`no run at ${RUN_FILE}`);
-    process.exit(1);
-  }
+  if (!(await file.exists())) throw new Error(`no run at ${RUN_FILE}`);
   const parsed = SlackRun.safeParse(await file.json());
   if (!parsed.success) {
-    console.error(`${RUN_FILE} does not match the contract:`);
-    for (const issue of parsed.error.issues) {
-      console.error(`  ${issue.path.join(".") || "(root)"}: ${issue.message}`);
-    }
-    process.exit(1);
+    const issues = parsed.error.issues.map((issue) => `  ${issue.path.join(".") || "(root)"}: ${issue.message}`);
+    throw new Error([`${RUN_FILE} does not match the contract:`, ...issues].join("\n"));
   }
   return parsed.data;
 }
@@ -48,11 +44,18 @@ function announce(announcement: Announcement): void {
   server.publish(EVENTS, JSON.stringify(announcement));
 }
 
-const run = await load();
+const run = await load().catch((failure: Error) => {
+  console.error(failure.message);
+  process.exit(1);
+});
 const board = openBoard(run, announce);
 
-/** The run's own fields, which never change; the cards go beside them. */
-const { items, ...runFields } = run;
+/** A run's own fields, which change only with the run; the cards go beside
+ *  them. */
+function fieldsOf({ items: _, ...fields }: SlackRun) {
+  return fields;
+}
+let runFields = fieldsOf(run);
 
 function respond() {
   return Response.json({ ...runFields, cards: board.cards });
@@ -96,3 +99,21 @@ const server = Bun.serve({
 });
 
 console.log(`listening on ${server.url}  ${run.items.length} items from ${RUN_FILE}`);
+
+/** The collector replaces the run by renaming a new file over it, so the
+ *  folder is watched: a watch on the file itself ends with the first
+ *  replacement. A run that cannot be read leaves the board as it is. */
+watch(dirname(RUN_FILE), async (_event, name) => {
+  if (name !== basename(RUN_FILE)) return;
+  let next: SlackRun;
+  try {
+    next = await load();
+  } catch (failure) {
+    console.error(`kept the board: ${failure instanceof Error ? failure.message : failure}`);
+    return;
+  }
+  if (next.collected_at === runFields.collected_at) return;
+  runFields = fieldsOf(next);
+  board.reload(next);
+  console.log(`reloaded  ${next.items.length} items from ${RUN_FILE}`);
+});

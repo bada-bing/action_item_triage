@@ -114,5 +114,26 @@ export function openBoard(
       void executeAction(card, action, execute);
       return true;
     },
+
+    /** Take the collector's next run. A card whose item is still in it keeps
+     *  what I decided, with the item as the run now has it; a card whose item
+     *  is gone leaves, since its notification was cleared; a new item comes in
+     *  as later. The cards stay the same objects, so an executor still running
+     *  writes onto the card the board shows. */
+    reload(next: SlackRun): void {
+      const kept = new Map(cards.map((card) => [card.item.id, card]));
+      const fresh = next.items.map((item): ActionCard<SlackItem> => {
+        const card = kept.get(item.id);
+        if (!card) return { item, state: "later", decision: null, annotation: null };
+        card.item = item;
+        return card;
+      });
+      cards.splice(0, cards.length, ...fresh);
+      ensureBoardHasNowCard();
+      announce({
+        kind: "run-reloaded",
+        because: `run of ${next.collected_at}: ${fresh.length} cards, ${next.items.filter((item) => !kept.has(item.id)).length} new`,
+      });
+    },
   };
 }
